@@ -53,16 +53,20 @@ def change_access(conn, data):
     return update(conn, scan_benches, data.code, ready=data.ready)
 
 
-def schedule_payload(conn, code):
+def estimation_payload(conn, code):
+    """取页段与当前合格模型；没有合格模型时返回暂停原因，由调用面向馆员说明。"""
     check = get(conn, folio_checks, code)
     book = get(conn, volumes, check['volume'])
     need(book['state']=='在台', '仅在台页段可安排返扫')
     need(bool(check['faults']), '干净页段无需预约返扫')
-    query = select(folio_checks).join(volumes, folio_checks.c.volume==volumes.c.code).where(
-        volumes.c.state=='闭卷').order_by(folio_checks.c.volume, folio_checks.c.first)
-    rows = [dict(row) for row in conn.execute(query).mappings()]
-    need(len(rows)>=12 and sum(len(row['faults']) for row in rows[:-6])>0, '闭卷参考不足以估计页序问题')
-    return {'check':check, 'history':rows}
+    from domain.sample_registry_service import active_published_model, recheck_candidate
+    model = active_published_model(conn)
+    if model is None:
+        return check, None, '坏页计数暂停：当前没有已发布的合格坏页模型，请先由复核员试训并发布候选版'
+    refusal = recheck_candidate(conn, model)
+    if refusal is not None:
+        return check, None, '坏页计数暂停：在用模型样本资格失效（' + refusal + '），请改发其他候选版'
+    return check, model, None
 
 
 def reserve(conn, data, task):

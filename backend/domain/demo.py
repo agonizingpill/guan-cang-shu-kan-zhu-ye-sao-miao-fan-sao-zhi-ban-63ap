@@ -4,9 +4,39 @@ from domain.scan_benches_model import scan_benches
 from domain.rescan_slots_model import rescan_slots
 from domain.page_receipts_model import page_receipts
 
+
+def _second_volume_checks():
+    # 与 MS-006 同一可学习的坏页速率过程（进页方式与书槽深度驱动），
+    # 保证轮流留出整册时特征能跨册迁移，候选版有机会跑赢同批常量基线。
+    rng_seed = 20261124
+    feeds = ('cradle', 'flat')
+    gutters = (3.0, 5.0, 7.0, 2.0, 4.0, 6.0)
+    rows = []
+    for index in range(12):
+        first = 1 + index * 15
+        last = first + 9
+        feed = feeds[index % 2]
+        gutter = gutters[index % len(gutters)]
+        rate = pow(2.718281828, -2.0 + 0.32 * int(feed == 'cradle') + 0.07 * gutter)
+        # 线性同余抖动，避免引入额外依赖
+        rng_seed = (rng_seed * 1103515245 + 12345) % (2 ** 31)
+        jitter = 0.85 + 0.3 * (rng_seed % 100) / 100
+        count = max(0, int(rate * (last - first + 1) * jitter + 0.5))
+        if index % 5 == 4:
+            count = 0
+        faults = []
+        for offset in range(min(count, 3)):
+            kind = '漏拍' if offset % 2 else '重号'
+            faults.append({'page': first + offset, 'kind': kind})
+        rows.append({'code': f'QC-K{index:02d}', 'volume': 'MS-007', 'first': first,
+                     'last': last, 'feed': feed, 'gutter': gutter, 'faults': faults})
+    return rows
+
+
 FIXTURES = [
     (volumes, [{'code': 'MS-010', 'title': '《溪浦随刊》第10册', 'first': 1, 'last': 160, 'state': '在台'},
- {'code': 'MS-006', 'title': '《溪浦随刊》第6册 · 历史校核册', 'first': 1, 'last': 360, 'state': '闭卷'}]),
+ {'code': 'MS-006', 'title': '《溪浦随刊》第6册 · 历史校核册', 'first': 1, 'last': 360, 'state': '闭卷'},
+ {'code': 'MS-007', 'title': '《溪浦随刊》第7册 · 历史校核册', 'first': 1, 'last': 200, 'state': '闭卷'}]),
     (folio_checks, [{'code': 'QC-H00',
   'volume': 'MS-006',
   'first': 1,
@@ -189,7 +219,8 @@ FIXTURES = [
   'last': 358,
   'feed': 'flat',
   'gutter': 4.0,
-  'faults': [{'page': 346, 'kind': '重号'}, {'page': 347, 'kind': '漏拍'}]}]),
+  'faults': [{'page': 346, 'kind': '重号'}, {'page': 347, 'kind': '漏拍'}]}]
+     + _second_volume_checks()),
     (scan_benches, [{'code': 'ST-CR',
   'title': '槽架返扫台',
   'feed': 'cradle',

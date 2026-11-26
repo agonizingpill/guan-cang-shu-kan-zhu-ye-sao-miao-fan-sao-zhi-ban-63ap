@@ -42,7 +42,10 @@ export function actionForm(action, refresh) {
           notice.textContent = COMPUTE_STATES[current.status] || current.status;
         });
         if (result.status === 'rejected') throw new Error(result.detail);
-        notice.textContent = '任务 ' + data.token + ' · ' + display(result.result);
+        const outcome = result.result && result.result.model_code
+          ? '候选版 ' + result.result.model_code + ' 已登记，可发布'
+          : display(result.result);
+        notice.textContent = '任务 ' + data.token + ' · ' + outcome;
       } else {
         notice.textContent = action.success + ' · ' + display(data.code ?? data.status);
       }

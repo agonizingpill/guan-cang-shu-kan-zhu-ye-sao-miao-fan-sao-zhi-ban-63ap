@@ -11,6 +11,7 @@
 - 扫描台值班窗 `scan_benches`，字段为 `title`（扫描台标识）、`feed`（适用进页方式）、`opening`（开始分钟）、`closing`（结束分钟）、`one_page`（每页占用分钟）、`ready`（准入启用）。模型约束位于 `backend/domain/scan_benches_model.py`，规则位于 `scan_benches_service.py`。
 - 页段返扫值班单 `rescan_slots`，字段为 `check_ref`（页序清点号）、`bench`（占用扫描台）、`day`（值班日期）、`begin_at`（开始分钟）、`finish_at`（结束分钟）、`pages`（逐页待返扫表）、`estimate`（预算坏页数）、`state`（值班状态）、`token`（预测凭证）。模型约束位于 `backend/domain/rescan_slots_model.py`，规则位于 `rescan_slots_service.py`。
 - 逐页返扫交割 `page_receipts`，字段为 `slot`（已预约值班单）、`mapped_pages`（原页号与新图编号）、`checked_by`（复核员）、`receipt_hash`（逐页凭证 SHA-256）。模型约束位于 `backend/domain/page_receipts_model.py`，规则位于 `page_receipts_service.py`。
+- 闭卷样本台账 `volume_samples`，字段为 `volume`（闭卷册档）、`state`（在样/已撤出）、`withdrawn_reason`（撤出原因）。试训任务 `training_jobs` 冻结样本快照（`snapshot`、`snapshot_hash`），坏页模型 `bad_page_models` 留存留册折偏差与发布状态。模型约束位于 `backend/domain/sample_registry_model.py`，规则位于 `sample_registry_service.py`。
 
 ### 一天的业务操作
 
@@ -37,10 +38,18 @@ Compose 运行 Nginx、Python FastAPI、独立 Redis 消费进程、MySQL 8 和 
 | 演示账号 | 权限 |
 |---|---|
 | operator@demo.test | 收册、封存逐段页号核对记录、发起坏页计数 |
-| reviewer@demo.test | 根据计数凭证确认台时、开关扫描台、核验逐页映射 |
-| viewer@demo.test | 查看册档、异常清单、值班单与交割记录 |
+| reviewer@demo.test | 根据计数凭证确认台时、开关扫描台、核验逐页映射、试训/发布坏页模型、撤出坏页标错闭卷册 |
+| viewer@demo.test | 查看册档、异常清单、值班单、交割记录与模型台账 |
 
 三个本地演示账号均使用 `DemoC0de!2026`。角色在 `backend/core/roles.py` 和 `frontend/src/store.js` 中声明。计算状态在 worker、queueing、API 和前端表单中使用。进页方式 `flat` 和 `cradle` 定义在 `backend/domain/page_operations.py`、两张 SQL 业务表及前端表单默认值中。
+
+## 坏页模型样本治理
+
+- 复核员在「坏页样本与模型试训」页发起试训（`/training_jobs/start-trial`），任务创建时冻结当前**闭卷且在样**页段快照；拟合中断后恢复仍读取原快照，不重新采样。
+- 拟合轮流留出**一整册**做检验（leave-one-volume-out），逐折比较候选版与同批常量速率基线的坏页计数绝对偏差；发布（`/bad_page_models/publish`）要求候选版总偏差严格低于常量基线，且发布前重查全部在册样本资格，任一闭卷册撤出即拒绝发布。
+- 复核员可撤出坏页标错的闭卷册（`/volume_samples/withdraw`）：撤样与停用曾拿该册训练或验证的模型**一起生效**，含该册的排队/拟合中试训同步标记停止。
+- 页段估算（`/rescan_slots/estimate-count`）只使用当前已发布且重查合格的模型；没有合格模型时接口返回明确的坏页计数暂停原因。预约台时（book-slot）对预测凭证再查一次资格，模型停用或样本撤出则拒绝预约。
+- 已算完的候选版在发布、估算取用和预约三个节点都会重查样本资格。
 
 ## 页面与接口
 
@@ -51,8 +60,9 @@ Compose 运行 Nginx、Python FastAPI、独立 Redis 消费进程、MySQL 8 和 
 | 扫描台值班窗 | `/scan_benches` /scan_benches/set-access | `frontend/src/pages/scan_benches.js` |
 | 页段返扫值班单 | `/rescan_slots` /rescan_slots/estimate-count，/rescan_slots/book-slot | `frontend/src/pages/rescan_slots.js` |
 | 逐页返扫交割 | `/page_receipts` /page_receipts/accept-pages | `frontend/src/pages/page_receipts.js` |
+| 坏页样本与模型 | `/volume_samples` /volume_samples/withdraw；`/training_jobs` /training_jobs/start-trial；`/bad_page_models` /bad_page_models/publish | `frontend/src/pages/sample_registry.js` |
 
-SQL 实体与约束在 `backend/domain` 下维护。前端使用原生 ES modules。核心算子为 PoissonRegressor。训练目标为逐段坏页数除以该段曝光页数，拟合时以曝光页数作样本权重；返回期望坏页数、六段末段留出偏差与输入哈希。
+SQL 实体与约束在 `backend/domain` 下维护。前端使用原生 ES modules。核心算子为 PoissonRegressor，拟合目标为逐段坏页数除以该段曝光页数，拟合时以曝光页数作样本权重。试训按整册轮流留出输出逐折与汇总的坏页计数偏差、泊松偏差、留册折数、样本清单和输入哈希；发布版系数入库，估算时按系数直接还原泊松速率，返回期望坏页数与向上取整的计划页数。
 
 使用模拟馆藏元数据与扫描记录。系统核验页号及 TIFF 编号，由馆员检查实际图像和实物页。
 
